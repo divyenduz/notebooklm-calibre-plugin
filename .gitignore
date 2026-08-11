@@ -1,0 +1,16 @@
+# Python overrides
+__pycache__/
+*.py[cod]
+*$py.class
+
+# IDE and OS files
+.DS_Store
+.idea/
+.vscode/
+
+# Calibre build artifacts
+# (Ignore any locally built zip files if someone manually zips the plugin here)
+*.zip
+
+# Logs
+*.log
