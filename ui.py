@@ -67,36 +67,38 @@ class NotebookLMAction(InterfaceAction):
     def generate_audio(self):
         book_ids = self.gui.library_view.get_selected_ids()
         if not book_ids:
-            error_dialog(self.gui, 'No book selected', 'Please select a book in your library first.', show=True)
+            error_dialog(self.gui, 'No book selected', 'Please select at least one book in your library first.', show=True)
             return
 
         db = self.gui.current_db.new_api
-        book_id = book_ids[0]  
-        title = db.field_for('title', book_id)
-
-        formats = db.formats(book_id, verify_formats=True)
-        if not formats:
-            error_dialog(self.gui, 'No formats', 'Selected book has no formats.', show=True)
-            return
-
-        # Prefer PDF/TXT as they work best with NotebookLM. 
-        # Fallback to other common formats that nlm/Drive might support.
-        format_to_use = None
-        for fmt in ('PDF', 'TXT', 'EPUB', 'MOBI', 'AZW3'):
-            if fmt in formats:
-                format_to_use = fmt
-                break
+        books_to_process = []
         
-        if not format_to_use:
-            error_dialog(self.gui, 'Unsupported format', 'Could not find a valid format.', show=True)
-            return
+        for book_id in book_ids:
+            title = db.field_for('title', book_id)
+            formats = db.formats(book_id, verify_formats=True)
+            if not formats:
+                continue
+
+            # Prefer PDF/TXT as they work best with NotebookLM. 
+            # Fallback to other common formats that nlm/Drive might support.
+            format_to_use = None
+            for fmt in ('PDF', 'TXT', 'EPUB', 'MOBI', 'AZW3'):
+                if fmt in formats:
+                    format_to_use = fmt
+                    break
             
-        file_path = db.format_abspath(book_id, format_to_use)
+            if format_to_use:
+                file_path = db.format_abspath(book_id, format_to_use)
+                books_to_process.append((title, file_path, book_id))
+
+        if not books_to_process:
+            error_dialog(self.gui, 'Unsupported formats', 'None of the selected books have a valid format.', show=True)
+            return
 
         self.progress_dialog = ProgressDialog(self.gui)
         
         # Start background task
-        thread = threading.Thread(target=self.run_nlm_pipeline, args=(title, file_path, book_id, self.progress_dialog))
+        thread = threading.Thread(target=self.run_nlm_pipeline, args=(books_to_process, self.progress_dialog))
         thread.daemon = True
         thread.start()
 
@@ -120,31 +122,38 @@ class NotebookLMAction(InterfaceAction):
         except json.JSONDecodeError:
             return result.stdout
 
-    def run_nlm_pipeline(self, title, file_path, book_id, dialog):
+    def run_nlm_pipeline(self, books, dialog):
         try:
-            # 1. Create Notebook
-            dialog.update_status_signal.emit(f'Creating notebook for "{title}"...')
-            nb_res = self._run_cmd(['nlm', 'notebook', 'create', f'Audio: {title}', '--json'])
-            
-            notebook_id = None
-            if isinstance(nb_res, dict) and 'notebook_id' in nb_res:
-                notebook_id = nb_res['notebook_id']
-            elif isinstance(nb_res, dict) and 'id' in nb_res:
-                notebook_id = nb_res['id']
-            elif isinstance(nb_res, list) and len(nb_res) > 0:
-                notebook_id = nb_res[0].get('notebook_id') or nb_res[0].get('id')
+            total_books = len(books)
+            for i, (title, file_path, book_id) in enumerate(books):
+                prefix = f"[{i+1}/{total_books}] " if total_books > 1 else ""
                 
-            if not notebook_id:
-                raise Exception(f"Failed to get notebook ID from response: {nb_res}")
+                # 1. Create Notebook
+                dialog.update_status_signal.emit(f'{prefix}Creating notebook for "{title}"...')
+                nb_res = self._run_cmd(['nlm', 'notebook', 'create', f'Audio: {title}', '--json'])
+                
+                notebook_id = None
+                if isinstance(nb_res, dict) and 'notebook_id' in nb_res:
+                    notebook_id = nb_res['notebook_id']
+                elif isinstance(nb_res, dict) and 'id' in nb_res:
+                    notebook_id = nb_res['id']
+                elif isinstance(nb_res, list) and len(nb_res) > 0:
+                    notebook_id = nb_res[0].get('notebook_id') or nb_res[0].get('id')
+                    
+                if not notebook_id:
+                    raise Exception(f"Failed to get notebook ID from response: {nb_res}")
 
-            # 2. Add Source
-            dialog.update_status_signal.emit(f'Uploading book file ({os.path.basename(file_path)})... (this may take a bit)')
-            self._run_cmd(['nlm', 'source', 'add', notebook_id, '--file', file_path, '--wait', '--json'])
-            
-            # 3. Create Audio
-            dialog.update_status_signal.emit('Triggering Audio Overview generation...')
-            self._run_cmd(['nlm', 'audio', 'create', notebook_id, '--confirm', '--json'])
-            
+                # 2. Add Source
+                dialog.update_status_signal.emit(f'{prefix}Uploading book file ({os.path.basename(file_path)})... (this may take a bit)')
+                self._run_cmd(['nlm', 'source', 'add', notebook_id, '--file', file_path, '--wait', '--json'])
+                
+                # 3. Create Audio
+                dialog.update_status_signal.emit(f'{prefix}Triggering Audio Overview generation...')
+                self._run_cmd(['nlm', 'audio', 'create', notebook_id, '--confirm', '--json'])
+                
+                progress = int(((i + 1) / total_books) * 100)
+                dialog.update_progress_signal.emit(progress)
+                
             # We don't wait for generation or download it automatically anymore, as requested.
             dialog.finished_signal.emit('Success! Your audio will be generated shortly on NotebookLM.', True)
 
