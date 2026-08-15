@@ -109,7 +109,8 @@ class NotebookLMAction(InterfaceAction):
         import shutil
         nlm_path = shutil.which('nlm')
         if not nlm_path:
-            nlm_path = os.path.expanduser('~/.local/bin/nlm')
+            nix_path = os.path.expanduser('~/.nix-profile/bin/nlm')
+            nlm_path = nix_path if os.path.exists(nix_path) else os.path.expanduser('~/.local/bin/nlm')
         
         if cmd[0] == 'nlm':
             cmd[0] = nlm_path
